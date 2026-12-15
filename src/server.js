@@ -13,7 +13,7 @@ const app = express();
 const secret = process.env.JWT_SECRET || (process.env.NODE_ENV === 'production' ? null : 'dev-only');
 if (!secret) throw new Error('JWT_SECRET em falta');
 
-const origins = (process.env.CORS_ORIGIN || 'http://localhost:3000,https://bazare-s-1.onrender.com').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
+const origins = (process.env.CORS_ORIGIN || 'http://localhost:3000,https://doi.doimz.workers.dev').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
 app.set('trust proxy', 1);
 app.use(cors({ origin: origins }));
 app.use(express.json({ limit: '50kb' }));
