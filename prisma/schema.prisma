@@ -1,1 +1,51 @@
+generator client { provider = "prisma-client-js" }
+datasource db { provider = "postgresql"; url = env("DATABASE_URL") }
 
+model User {
+  id          String     @id @default(cuid())
+  nome        String
+  email       String     @unique
+  hash        String
+  restaurante String
+  tipo        String
+  maxNumeros  Int        @default(30)
+  plano       String     @default("free")   // free | basico | pro | business
+  planoExpira DateTime?                     // só para planos pagos
+  tz          String     @default("Africa/Maputo")
+  horaAbre    Int?
+  horaFecha   Int?
+  pausado     Boolean    @default(false)
+  createdAt   DateTime   @default(now())
+  produtos    Produto[]
+  pedidos     Pedido[]
+}
+model Produto {
+  id     String  @id @default(cuid())
+  userId String
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nome   String
+  cat    String
+  preco  Int
+  descr  String  @default("")
+  ativo  Boolean @default(true)
+  custom Boolean @default(false)
+  ings   Json?
+  @@index([userId])
+}
+model Pedido {
+  id        Int      @id @default(autoincrement())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mesa      String
+  itens     Json
+  obs       String   @default("")
+  chave     String?
+  total     Int
+  estado    String   @default("recebido")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+  @@unique([userId, chave])
+  @@index([chave])
+  @@index([userId, estado])
+  @@index([userId, createdAt])
+}
