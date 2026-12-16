@@ -1,1 +1,14 @@
-
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund
+      - run: npx prisma validate
+        env: { DATABASE_URL: "postgresql://u:p@localhost:5432/doi" }
+      - run: node --check src/server.js
+      - run: npm test
