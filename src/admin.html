@@ -1,0 +1,21 @@
+<!doctype html><html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>doI Admin</title>
+<style>body{font:16px system-ui;margin:0;padding:12px;max-width:560px;margin:auto;background:#fff;color:#111}input,select,button{font:inherit;padding:10px;margin:4px 0;width:100%;box-sizing:border-box;border:1px solid #dcdfe5;border-radius:10px;background:#eef0f3}button{background:#111;color:#fff;border:0}.c{background:#f6f7f9;border:1px solid #e5e7eb;border-radius:12px;padding:12px;margin:10px 0}.r{display:flex;gap:6px}small{color:#666}</style></head><body>
+<h2>doI Admin</h2>
+<div id="lg"><input id="e" type="email" placeholder="Email de administração" autocomplete="username"><input id="p" type="password" placeholder="Palavra-passe" autocomplete="current-password"><button id="en">Entrar</button></div>
+<div id="ap" hidden><input id="q" placeholder="Pesquisar email ou restaurante"><button id="b">Listar</button><button id="sx" style="background:#eef0f3;color:#111">Sair</button></div>
+<p id="m"></p><div id="l"></div>
+<script>
+const $=id=>document.getElementById(id);let tok=sessionStorage.getItem('at')||'';
+async function api(p,o={}){const r=await fetch(p,{...o,headers:{'content-type':'application/json',authorization:'Bearer '+tok}});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.erro||r.status);return j}
+function msg(t){$('m').textContent=t}
+function estado(){$('lg').hidden=!!tok;$('ap').hidden=!tok}
+async function entrar(){try{const r=await fetch('/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:$('e').value,senha:$('p').value})});const j=await r.json();if(!r.ok)throw new Error(j.erro);if(!j.admin)throw new Error('Esta conta não é de administração.');tok=j.token;sessionStorage.setItem('at',tok);$('p').value='';estado();msg('');listar()}catch(e){msg(e.message)}}
+async function listar(){try{const j=await api('/admin/utilizadores?q='+encodeURIComponent($('q').value));const L=$('l');L.textContent='';
+j.utilizadores.forEach(u=>{const c=document.createElement('div');c.className='c';const t=document.createElement('div');t.textContent=u.restaurante+' · '+u.email;const s=document.createElement('small');s.textContent=u.plano+(u.planoExpira?' até '+u.planoExpira.slice(0,10):'')+' · '+u._count.pedidos+' pedidos';
+const pl=document.createElement('select');['free','basico','pro','business'].forEach(x=>{const o=document.createElement('option');o.value=x;o.textContent=x;if(x===u.plano)o.selected=true;pl.appendChild(o)});
+const me=document.createElement('input');me.type='number';me.value=1;me.min=1;me.max=24;
+const a=document.createElement('button');a.textContent='Ativar/renovar (meses)';a.onclick=async()=>{try{const r=await api('/admin/plano',{method:'POST',body:JSON.stringify({email:u.email,plano:pl.value,meses:me.value})});msg('Plano '+r.plano+' ativo.');listar()}catch(e){msg(e.message)}};
+const rs=document.createElement('button');rs.textContent='Gerar palavra-passe temporária';rs.onclick=async()=>{if(!confirm('Gerar nova palavra-passe para '+u.email+'?'))return;try{const r=await api('/admin/reset-senha',{method:'POST',body:JSON.stringify({email:u.email})});msg('Palavra-passe temporária: '+r.senhaTemporaria)}catch(e){msg(e.message)}};
+const r=document.createElement('div');r.className='r';r.append(pl,me);c.append(t,s,r,a,rs);L.appendChild(c)});msg(j.utilizadores.length+' resultados')}catch(e){if(/Sem sessão|permissão/.test(e.message)){tok='';sessionStorage.removeItem('at');estado()}msg(e.message)}}
+$('en').onclick=entrar;$('b').onclick=listar;$('sx').onclick=()=>{tok='';sessionStorage.removeItem('at');$('l').textContent='';estado()};estado();if(tok)listar();
+</script></body></html>

@@ -1,4 +1,7 @@
-const I = (a) => a.map(([id, nome, preco, qty, max, min]) => ({ id, nome, preco, qty, max, min: min || 0 }));
+import { inferirVisual } from './visual.js';
+
+// [id, nome, preço, quantidade inicial, máximo, mínimo]. O desenho (v) deduz-se do nome.
+const I = (a) => a.map(([id, nome, preco, qty, max, min]) => ({ id, nome, v: inferirVisual(nome), preco, qty, max, min: min || 0 }));
 const P = (id, nome, cat, preco, desc, x) => ({ id, nome, cat, preco, desc, ativo: true, ...x });
 
 export const TIPOS = { hamburgaria: 'Hamburgaria', pizzaria: 'Pizzaria', cafetaria: 'Cafetaria', restaurante: 'Restaurante' };
