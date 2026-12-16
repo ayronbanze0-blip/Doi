@@ -21,9 +21,14 @@ model User {
   horaAbre    Int?
   horaFecha   Int?
   pausado     Boolean    @default(false)
+  suspenso    Boolean    @default(false)    // suspenso pelo administrador
+  pinCozinha  String?                       // hash do PIN de acesso da cozinha
+  seq         Int        @default(0)        // último nº de pedido deste restaurante
   createdAt   DateTime   @default(now())
   produtos    Produto[]
   pedidos     Pedido[]
+  pagamentos   Pagamento[]
+  solicitacoes Solicitacao[]
 }
 model Produto {
   id     String  @id @default(cuid())
@@ -36,6 +41,10 @@ model Produto {
   ativo  Boolean @default(true)
   custom Boolean @default(false)
   ings   Json?
+  pos    Int     @default(0)            // ordem no cardápio
+  foto     Bytes?                       // imagem reduzida (≤300 kb)
+  fotoMime String?
+  fotoAt   DateTime?                    // versão da foto (cache)
   @@index([userId])
 }
 model Pedido {
@@ -45,13 +54,53 @@ model Pedido {
   mesa      String
   itens     Json
   obs       String   @default("")
+  num       Int?                           // nº sequencial por restaurante (null em pedidos antigos: usar id)
   chave     String?
   total     Int
-  estado    String   @default("recebido")
+  estado    String   @default("recebido")   // recebido | preparacao | pronto | entregue | cancelado
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now()) @updatedAt
   @@unique([userId, chave])
   @@index([chave])
   @@index([userId, estado])
   @@index([userId, createdAt])
+}
+
+// Pagamentos confirmados à mão pelo administrador. Guardam email e nome para sobreviver ao apagar da conta.
+model Pagamento {
+  id          String   @id @default(cuid())
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  email       String
+  restaurante String
+  plano       String
+  meses       Int      @default(0)
+  valor       Int
+  referencia  String   @default("")
+  origem      String   @default("admin")   // admin | solicitacao
+  createdAt   DateTime @default(now())
+  @@index([createdAt])
+  @@index([userId])
+}
+// «Já paguei»: pedido de ativação feito pelo restaurante.
+model Solicitacao {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plano      String
+  meses      Int       @default(1)
+  referencia String    @default("")
+  estado     String    @default("pendente")   // pendente | aprovada | recusada
+  createdAt  DateTime  @default(now())
+  decididoAt DateTime?
+  @@index([estado, createdAt])
+  @@index([userId])
+}
+model AdminLog {
+  id        String   @id @default(cuid())
+  acao      String
+  alvo      String   @default("")
+  detalhe   String   @default("")
+  createdAt DateTime @default(now())
+  @@index([createdAt])
 }
