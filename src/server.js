@@ -7,7 +7,7 @@ import cors from 'cors';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { PrismaClient } from '@prisma/client';
-import { MENUS } from './menus.js';
+import { MENUS, menuParaPlano } from './menus.js';
 import { rotasAdmin } from './admin.js';
 import { montarIngs, montarItem, produtoPublico } from './visual.js';
 import { gerarCodigo } from './codigo.js';
@@ -47,9 +47,9 @@ const sign = (u, role = 'dono') => jwt.sign({ id: u.id, nome: u.nome, restaurant
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase(), ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const sha = (v) => crypto.createHash('sha256').update(String(v)).digest();
 const igual = (a, b) => crypto.timingSafeEqual(sha(a), sha(b)); // comparação em tempo constante
-const temAdmin = !!(ADMIN_EMAIL && ADMIN_PASSWORD);
+const temAdmin = !!(ADMIN_EMAIL && ADMIN_PASSWORD.length >= 8); // mínimo 8 caracteres, como nas contas dos restaurantes
 if (!!ADMIN_EMAIL !== !!ADMIN_PASSWORD) console.warn('Aviso: define ADMIN_EMAIL e ADMIN_PASSWORD em conjunto; a conta de administração está desativada.');
-if (temAdmin && ADMIN_PASSWORD.length < 12) console.warn('Aviso: ADMIN_PASSWORD tem menos de 12 caracteres. Usa uma palavra-passe longa.');
+if (ADMIN_EMAIL && ADMIN_PASSWORD && ADMIN_PASSWORD.length < 8) console.warn('Aviso: ADMIN_PASSWORD tem menos de 8 caracteres. A conta de administração fica desativada.');
 const auth = (req, res, next) => {
   try { req.user = jwt.verify((req.headers.authorization || '').replace(/^Bearer /, ''), secret); }
   catch { return bad(res, 'Sem sessão.', 401); }
@@ -117,7 +117,7 @@ app.post('/auth/registo', async (req, res) => {
   const u = await prisma.user.create({
     data: {
       nome, email, restaurante, tipo, hash: await bcrypt.hash(senha, 10),
-      produtos: { create: MENUS[tipo].map((p, i) => ({ pos: i, nome: p.nome, cat: p.cat, preco: p.preco, descr: p.desc, custom: !!p.custom, ings: p.ings ?? undefined })) },
+      produtos: { create: menuParaPlano(MENUS[tipo], PLANOS.free).map((p, i) => ({ pos: i, nome: p.nome, cat: p.cat, preco: p.preco, descr: p.desc, custom: !!p.custom, ings: p.ings ?? undefined })) },
     },
   });
   if ((await prisma.user.count()) > MAX_RESTAURANTES) { await prisma.user.delete({ where: { id: u.id } }); return bad(res, cheio, 403); } // criações em simultâneo
@@ -192,7 +192,9 @@ app.get('/cardapio/:id', async (req, res) => {
   if (!u) return bad(res, 'Restaurante não encontrado.', 404);
   const ocup = await prisma.pedido.findMany({ where: { userId: u.id, estado: { notIn: ['entregue', 'cancelado'] }, createdAt: { gte: new Date(Date.now() - 12 * 36e5) } }, select: { mesa: true }, distinct: ['mesa'] });
   const { plano, expirado } = estadoPlano(u);
-  res.json({ loja: { fechada: await motivoFechada(u) }, r: { id: u.id, restaurante: u.restaurante, marca: plano.marca && !expirado ? u.marca : null }, numeros: { max: u.maxNumeros, ocupados: ocup.map((o) => Number(o.mesa)).filter(Boolean) }, produtos: u.produtos.map((p) => { const { ings, estilo } = produtoPublico(p); return { id: p.id, nome: p.nome, cat: p.cat, preco: p.preco, desc: p.descr, custom: p.custom, ativo: p.ativo, ings, estilo, foto: p.fotoAt ? p.fotoAt.getTime() : null }; }) });
+  // Logótipo e capa aparecem em todos os planos; tema e descrição só nos que os incluem.
+  const premium = plano.marca && !expirado, m = u.marca || {};
+  res.json({ loja: { fechada: await motivoFechada(u) }, r: { id: u.id, restaurante: u.restaurante, marca: { logo: m.logo ?? null, capa: m.capa ?? null, ...(premium ? { tema: m.tema, descricao: m.descricao } : {}) } }, numeros: { max: u.maxNumeros, ocupados: ocup.map((o) => Number(o.mesa)).filter(Boolean) }, produtos: u.produtos.map((p) => { const { ings, estilo } = produtoPublico(p); return { id: p.id, nome: p.nome, cat: p.cat, preco: p.preco, desc: p.descr, custom: p.custom, ativo: p.ativo, ings, estilo, foto: p.fotoAt ? p.fotoAt.getTime() : null }; }) });
 });
 
 // O servidor recalcula os preços, nunca confia no cliente.
@@ -288,7 +290,8 @@ app.get('/painel', auth, async (req, res) => {
   const doDia = await prisma.pedido.findMany({ where: { userId: uid, createdAt: { gte: inicioDoDia(u.tz) }, estado: { not: 'cancelado' } }, select: { total: true, mesa: true } });
   res.json({
     dia: { receita: doDia.reduce((t, p) => t + p.total, 0), clientes: new Set(doDia.map((p) => p.mesa)).size },
-    pedidos, produtos: produtos.map(pub), config: { maxNumeros: u.maxNumeros, horario: [a, f], horarioFixo: !!plano.horario, horasMax: plano.horasMax, pausado: u.pausado, tz: u.tz, inicioHoje: inicioDoDia(u.tz), restaurante: u.restaurante, pinCozinha: !!u.pinCozinha, solicitacao: sol },
+    loja: { fechada: await motivoFechada(u) }, // o início do painel mostra o estado real da loja
+    pedidos, produtos: produtos.map(pub), config: { logo: u.marca?.logo ?? null, maxNumeros: u.maxNumeros, horario: [a, f], horarioFixo: !!plano.horario, horasMax: plano.horasMax, pausado: u.pausado, tz: u.tz, inicioHoje: inicioDoDia(u.tz), restaurante: u.restaurante, pinCozinha: !!u.pinCozinha, solicitacao: sol },
     plano: { id, nome: plano.nome, expirado, expira: u.planoExpira, preco: plano.preco, estatisticas: plano.estatisticas, relatorios: plano.relatorios, pausa: plano.pausa, cozinha: plano.cozinha, historicoDias: plano.historicoDias, ingredientes: plano.ingredientes, funcionarios: plano.funcionarios,
       uso: { pedidos: uso(hoje, plano.pedidosDia), produtos: uso(ativos, plano.produtos), categorias: uso(cats, plano.categorias) } },
   });
@@ -314,7 +317,10 @@ app.post('/painel/produtos', auth, soDono, async (req, res) => {
 
 // ---------- Fotos dos produtos (guardadas na base de dados; o ecrã reduz a imagem antes de enviar) ----------
 const tipoImagem = (b) => (b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b.subarray(1, 4).toString() === 'PNG' ? 'image/png' : b.subarray(0, 4).toString() === 'RIFF' && b.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : null);
-app.put('/painel/produtos/:id/foto', auth, soDono, express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '300kb' }), async (req, res) => {
+// O tipo real vem sempre dos primeiros bytes (tipoImagem), por isso aceitamos também octet-stream: alguns browsers enviam um Blob sem tipo.
+const TIPOS_IMG = ['image/jpeg', 'image/png', 'image/webp', 'application/octet-stream'];
+const LIMITE_IMG = '400kb'; // o ecrã reduz para ≤ 250 kb; a folga evita recusar fotos no limite
+app.put('/painel/produtos/:id/foto', auth, soDono, express.raw({ type: TIPOS_IMG, limit: LIMITE_IMG }), async (req, res) => {
   const b = req.body, mime = Buffer.isBuffer(b) && b.length > 12 ? tipoImagem(b) : null;
   if (!mime) return bad(res, 'Imagem inválida. Usa JPG, PNG ou WebP.');
   const r = await prisma.produto.updateMany({ where: { id: req.params.id, userId: req.user.id }, data: { foto: b, fotoMime: mime, fotoAt: new Date() } });
@@ -332,28 +338,42 @@ app.get('/fotos/:id', async (req, res) => {
   res.set({ 'Content-Type': p.fotoMime, 'Cache-Control': 'public, max-age=31536000, immutable', 'Cross-Origin-Resource-Policy': 'cross-origin' }).send(Buffer.from(p.foto));
 });
 
-// Identidade do cardápio: descrição, tema, logótipo e capa (planos com `marca`: Pro e Anual).
+// Identidade do cardápio. Logótipo e capa existem em todos os planos; tema e descrição só nos planos com `marca` (Pro e Anual).
 app.get('/marca/:id/:tipo', async (req, res) => {
+  if (!['logo', 'capa'].includes(req.params.tipo)) return res.sendStatus(404);
   const i = await prisma.imagem.findUnique({ where: { userId_tipo: { userId: req.params.id, tipo: req.params.tipo } } });
   if (!i) return res.sendStatus(404);
   res.set({ 'Content-Type': i.mime, 'Cache-Control': 'public, max-age=31536000, immutable', 'Cross-Origin-Resource-Policy': 'cross-origin' }).send(Buffer.from(i.dados));
 });
 const podeMarca = async (id) => { const u = await prisma.user.findUnique({ where: { id } }); if (!u) return { u: null, ok: false }; const e = estadoPlano(u); return { u, ok: !!e.plano.marca && !e.expirado }; };
+const TEMAS = ['verde', 'preto', 'madeira', 'claro', 'vermelho', 'amarelo'];
+// `pode` = pode mudar tema e descrição (premium). Logótipo e capa não dependem do plano.
 app.get('/painel/marca', auth, soDono, async (req, res) => { const { u, ok } = await podeMarca(req.user.id); if (!u) return bad(res, 'Sem sessão.', 401); res.json({ id: u.id, marca: u.marca || {}, pode: ok }); });
-app.put('/painel/marca/:tipo', auth, soDono, express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '200kb' }), async (req, res) => {
+app.put('/painel/marca/:tipo', auth, soDono, express.raw({ type: TIPOS_IMG, limit: LIMITE_IMG }), async (req, res) => {
   const { u, ok } = await podeMarca(req.user.id), tipo = req.params.tipo;
   if (!u) return bad(res, 'Sem sessão.', 401);
-  if (!ok) return bad(res, 'A identidade do cardápio está disponível a partir do plano Pro.', 403);
   const marca = { ...(u.marca || {}) };
-  if (tipo === 'descricao') marca.descricao = String(req.body?.descricao || '').trim().slice(0, 160);
-  else if (tipo === 'tema') marca.tema = ['verde', 'preto', 'madeira', 'claro', 'vermelho', 'amarelo'].includes(req.body?.tema) ? req.body.tema : 'verde';
-  else if (tipo === 'logo' || tipo === 'capa') {
+  if (tipo === 'logo' || tipo === 'capa') {
     const b = req.body, mime = Buffer.isBuffer(b) && b.length > 12 ? tipoImagem(b) : null;
     if (!mime) return bad(res, 'Imagem inválida. Usa JPG, PNG ou WebP.');
     const img = { dados: b, mime };
     await prisma.imagem.upsert({ where: { userId_tipo: { userId: u.id, tipo } }, create: { userId: u.id, tipo, ...img }, update: img });
     marca[tipo] = Date.now();
+  } else if (tipo === 'descricao' || tipo === 'tema') {
+    if (!ok) return bad(res, 'O tema e a descrição do cardápio estão disponíveis a partir do plano Pro.', 403);
+    if (tipo === 'descricao') marca.descricao = String(req.body?.descricao || '').trim().slice(0, 160);
+    else marca.tema = TEMAS.includes(req.body?.tema) ? req.body.tema : 'verde';
   } else return bad(res, 'Pedido inválido.');
+  await prisma.user.update({ where: { id: u.id }, data: { marca } });
+  res.json({ marca });
+});
+app.delete('/painel/marca/:tipo', auth, soDono, async (req, res) => {
+  const tipo = req.params.tipo;
+  if (tipo !== 'logo' && tipo !== 'capa') return bad(res, 'Pedido inválido.');
+  const u = await prisma.user.findUnique({ where: { id: req.user.id }, select: { id: true, marca: true } });
+  if (!u) return bad(res, 'Sem sessão.', 401);
+  await prisma.imagem.deleteMany({ where: { userId: u.id, tipo } });
+  const { [tipo]: _, ...marca } = u.marca || {};
   await prisma.user.update({ where: { id: u.id }, data: { marca } });
   res.json({ marca });
 });

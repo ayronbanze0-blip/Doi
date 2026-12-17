@@ -42,3 +42,23 @@ export const MENUS = {
   ],
 };
 
+
+// Menu inicial que cabe nos limites do plano (produtos, categorias, ingredientes por produto).
+// Antes o registo criava 6 produtos em várias categorias mesmo no Free (5 produtos, 1 categoria, 2 ingredientes):
+// a conta nascia acima do limite, sem poder adicionar nada nem editar o produto personalizável.
+const prioridade = (g) => (g.min > 0 ? 0 : g.qty > 0 ? 1 : 2); // obrigatórios primeiro, depois os incluídos, depois os extras
+function reduzirIngs(p, n) {
+  const fica = new Set([...p.ings].sort((a, b) => prioridade(a) - prioridade(b)).slice(0, n));
+  const ings = p.ings.filter((g) => fica.has(g));
+  return { ...p, ings, preco: ings.reduce((s, g) => s + g.preco * g.qty, 0) };
+}
+export function menuParaPlano(menu, plano) {
+  const out = [], cats = new Set();
+  for (const p of menu) {
+    if (plano.produtos != null && out.length >= plano.produtos) break;
+    if (plano.categorias != null && !cats.has(p.cat) && cats.size >= plano.categorias) continue;
+    cats.add(p.cat);
+    out.push(p.custom && Array.isArray(p.ings) && plano.ingredientes != null && p.ings.length > plano.ingredientes ? reduzirIngs(p, plano.ingredientes) : p);
+  }
+  return out;
+}
