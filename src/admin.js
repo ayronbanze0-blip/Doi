@@ -20,7 +20,7 @@ export function rotasAdmin(app, d) {
   // Ativa ou renova um plano (renovar soma ao tempo que resta) e regista o pagamento.
   async function ativar(u, { plano, meses = 1, dias = 0, valor, referencia = '', origem = 'admin' }) {
     const base = u.planoExpira && u.planoExpira > new Date() && u.plano === plano ? u.planoExpira : new Date();
-    const planoExpira = plano === 'free' ? null : new Date(base.getTime() + (dias ? dias * MS_DIA : meses * 30 * MS_DIA));
+    const planoExpira = plano === 'free' ? null : new Date(base.getTime() + (dias ? dias * MS_DIA : meses * (PLANOS[plano].periodo ? 365 : 30) * MS_DIA));
     await prisma.user.update({ where: { id: u.id }, data: { plano, planoExpira } });
     const v = plano === 'free' ? 0 : valor ?? (dias ? 0 : PLANOS[plano].preco * meses);
     if (v > 0) await prisma.pagamento.create({ data: { userId: u.id, email: u.email, restaurante: u.restaurante, plano, meses: dias ? 0 : meses, valor: v, referencia: txt(referencia, 80), origem } });
@@ -126,7 +126,7 @@ export function rotasAdmin(app, d) {
   // Pedidos de ativação enviados pelos restaurantes («Já paguei»).
   app.get('/admin/solicitacoes', so, async (req, res) => {
     const todas = req.query.estado === 'todas';
-    const lista = await prisma.solicitacao.findMany({ where: todas ? {} : { estado: 'pendente' }, orderBy: { createdAt: 'desc' }, take: 100, include: { user: { select: { email: true, restaurante: true, plano: true, planoExpira: true } } } });
+    const lista = await prisma.solicitacao.findMany({ where: req.query.codigo ? { referencia: String(req.query.codigo).trim().toUpperCase().slice(0, 7) } : todas ? {} : { estado: 'pendente' }, orderBy: { createdAt: 'desc' }, take: 100, include: { user: { select: { nome: true, email: true, restaurante: true, plano: true, planoExpira: true } } } });
     res.json({ solicitacoes: lista });
   });
   app.post('/admin/solicitacoes/:id/aprovar', so, async (req, res) => {

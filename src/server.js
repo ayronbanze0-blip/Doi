@@ -10,6 +10,7 @@ import { PrismaClient } from '@prisma/client';
 import { MENUS } from './menus.js';
 import { rotasAdmin } from './admin.js';
 import { montarIngs, montarItem, produtoPublico } from './visual.js';
+import { gerarCodigo } from './codigo.js';
 import { PLANOS, estadoPlano, inicioDoDia, horaLocal, janela, partes, MS_DIA } from './plans.js';
 
 const ADMIN_HTML = readFileSync(new URL('./admin.html', import.meta.url), 'utf8');
@@ -154,7 +155,7 @@ app.post('/auth/cozinha', async (req, res) => {
 app.get('/planos', (_, res) => res.json({
   contacto: CONTACTO,
   pagamento: { numero: PAGAMENTO_NUMERO, instrucoes: `Paga para o número ${PAGAMENTO_NUMERO} e envia a confirmação ao suporte. Ativamos o plano depois de confirmarmos o pagamento.` },
-  planos: Object.entries(PLANOS).filter(([, p]) => p.visivel !== false).map(([id, p]) => ({ id, nome: p.nome, preco: p.preco, pedidosDia: p.pedidosDia, produtos: p.produtos, categorias: p.categorias, ingredientes: p.ingredientes, historicoDias: p.historicoDias, horario: p.horario, horasMax: p.horasMax, pausa: p.pausa, estatisticas: p.estatisticas, cozinha: p.cozinha, exportar: p.relatorios })),
+  planos: Object.entries(PLANOS).filter(([, p]) => p.visivel !== false).map(([id, p]) => ({ id, nome: p.nome, preco: p.preco, periodo: p.periodo || 1, marca: p.marca, pedidosDia: p.pedidosDia, produtos: p.produtos, categorias: p.categorias, ingredientes: p.ingredientes, historicoDias: p.historicoDias, horario: p.horario, horasMax: p.horasMax, pausa: p.pausa, estatisticas: p.estatisticas, cozinha: p.cozinha, exportar: p.relatorios })),
 }));
 
 app.get('/auth/me', auth, async (req, res) => {
@@ -162,6 +163,14 @@ app.get('/auth/me', auth, async (req, res) => {
   const u = await prisma.user.findUnique({ where: { id: req.user.id }, select: { id: true, nome: true, email: true, restaurante: true, tipo: true, tz: true } });
   if (!u) return bad(res, 'Sem sessão.', 401);
   res.json({ ...u, role: req.user.role || 'dono' });
+});
+
+app.post('/auth/perfil', auth, soDono, async (req, res) => {
+  const nome = String(req.body?.nome || '').trim().slice(0, 60);
+  const restaurante = String(req.body?.restaurante || '').trim().slice(0, 60);
+  if (nome.length < 2 || restaurante.length < 2) return bad(res, 'Indica o teu nome e o do restaurante.');
+  await prisma.user.update({ where: { id: req.user.id }, data: { nome, restaurante } });
+  res.json({ ok: true });
 });
 
 app.post('/auth/senha', auth, soDono, async (req, res) => {
@@ -176,12 +185,14 @@ app.post('/auth/senha', auth, soDono, async (req, res) => {
 });
 
 // ---------- Público: cardápio e pedidos ----------
-// Números com pedido activo nas últimas 12 h (a cinzento no seletor do cliente).
+// Produtos desativados também vão (ativo:false): o ecrã mostra-os como «Indisponível» e não deixa pedi-los.
+// numeros.ocupados = números com pedido activo nas últimas 12 h (a cinzento no seletor do cliente).
 app.get('/cardapio/:id', async (req, res) => {
-  const u = await prisma.user.findUnique({ where: { id: req.params.id }, include: { produtos: { where: { ativo: true }, orderBy: [{ pos: 'asc' }, { cat: 'asc' }, { nome: 'asc' }], select: PUB } } });
+  const u = await prisma.user.findUnique({ where: { id: req.params.id }, include: { produtos: { orderBy: [{ pos: 'asc' }, { cat: 'asc' }, { nome: 'asc' }], select: PUB } } });
   if (!u) return bad(res, 'Restaurante não encontrado.', 404);
   const ocup = await prisma.pedido.findMany({ where: { userId: u.id, estado: { notIn: ['entregue', 'cancelado'] }, createdAt: { gte: new Date(Date.now() - 12 * 36e5) } }, select: { mesa: true }, distinct: ['mesa'] });
-  res.json({ loja: { fechada: await motivoFechada(u) }, r: { id: u.id, restaurante: u.restaurante }, numeros: { max: u.maxNumeros, ocupados: ocup.map((o) => Number(o.mesa)).filter(Boolean) }, produtos: u.produtos.map((p) => { const { ings, estilo } = produtoPublico(p); return { id: p.id, nome: p.nome, cat: p.cat, preco: p.preco, desc: p.descr, custom: p.custom, ings, estilo, foto: p.fotoAt ? p.fotoAt.getTime() : null }; }) });
+  const { plano, expirado } = estadoPlano(u);
+  res.json({ loja: { fechada: await motivoFechada(u) }, r: { id: u.id, restaurante: u.restaurante, marca: plano.marca && !expirado ? u.marca : null }, numeros: { max: u.maxNumeros, ocupados: ocup.map((o) => Number(o.mesa)).filter(Boolean) }, produtos: u.produtos.map((p) => { const { ings, estilo } = produtoPublico(p); return { id: p.id, nome: p.nome, cat: p.cat, preco: p.preco, desc: p.descr, custom: p.custom, ativo: p.ativo, ings, estilo, foto: p.fotoAt ? p.fotoAt.getTime() : null }; }) });
 });
 
 // O servidor recalcula os preços, nunca confia no cliente.
@@ -232,7 +243,7 @@ app.get('/pedidos/estado', async (req, res) => {
   mark(k, 6e4);
   const chaves = String(req.query.chaves || '').split(',').map((c) => c.trim()).filter((c) => c.length >= 8 && c.length <= 64).slice(0, 5);
   if (!chaves.length) return res.json({ pedidos: [] });
-  const pedidos = await prisma.pedido.findMany({ where: { chave: { in: chaves } }, select: { id: true, num: true, chave: true, mesa: true, estado: true, createdAt: true } });
+  const pedidos = await prisma.pedido.findMany({ where: { chave: { in: chaves } }, select: { id: true, num: true, chave: true, mesa: true, estado: true, createdAt: true, updatedAt: true } });
   res.json({ pedidos });
 });
 
@@ -260,7 +271,7 @@ app.get('/painel', auth, async (req, res) => {
   if (req.query.historico) {
     const q = txt(req.query.q, 20), p = Math.max(0, parseInt(req.query.p) || 0);
     const dias = estadoPlano(await prisma.user.findUnique({ where: { id: uid }, select: { plano: true, planoExpira: true } })).plano.historicoDias;
-    const w = { userId: uid, estado: { in: ['entregue', 'cancelado'] }, ...(dias ? { createdAt: { gte: new Date(Date.now() - dias * MS_DIA) } } : {}), ...(q ? { OR: [...(/^\d+$/.test(q) ? [{ id: Number(q) }] : []), { mesa: q }] } : {}) };
+    const w = { userId: uid, estado: { in: ['entregue', 'cancelado'] }, ...(dias ? { createdAt: { gte: new Date(Date.now() - dias * MS_DIA) } } : {}), ...(q ? { OR: [...(/^\d{1,9}$/.test(q) ? [{ num: Number(q) }, { id: Number(q), num: null }] : []), { mesa: q }] } : {}) };
     const [pedidos, total] = await Promise.all([prisma.pedido.findMany({ where: w, orderBy: { createdAt: 'desc' }, skip: p * PAG, take: PAG }), prisma.pedido.count({ where: w })]);
     return res.json({ pedidos, total, pagina: p, porPagina: PAG });
   }
@@ -272,9 +283,11 @@ app.get('/painel', auth, async (req, res) => {
     soPedidos ? [] : prisma.produto.findMany({ where: { userId: uid }, orderBy: [{ pos: 'asc' }, { cat: 'asc' }, { nome: 'asc' }], select: PUB }),
   ]);
   if (soPedidos) return res.json({ pedidos });
-  const { id, plano, expirado } = estadoPlano(u), hoje = await pedidosHoje(u), [a, f] = janela(u, plano), sol = await prisma.solicitacao.findFirst({ where: { userId: uid, estado: 'pendente' }, select: { plano: true, meses: true, createdAt: true } });
+  const { id, plano, expirado } = estadoPlano(u), hoje = await pedidosHoje(u), [a, f] = janela(u, plano), sol = await prisma.solicitacao.findFirst({ where: { userId: uid, estado: 'pendente' }, select: { plano: true, meses: true, referencia: true, createdAt: true } });
   const ativos = produtos.filter((p) => p.ativo).length, cats = new Set(produtos.map((p) => p.cat)).size;
+  const doDia = await prisma.pedido.findMany({ where: { userId: uid, createdAt: { gte: inicioDoDia(u.tz) }, estado: { not: 'cancelado' } }, select: { total: true, mesa: true } });
   res.json({
+    dia: { receita: doDia.reduce((t, p) => t + p.total, 0), clientes: new Set(doDia.map((p) => p.mesa)).size },
     pedidos, produtos: produtos.map(pub), config: { maxNumeros: u.maxNumeros, horario: [a, f], horarioFixo: !!plano.horario, horasMax: plano.horasMax, pausado: u.pausado, tz: u.tz, inicioHoje: inicioDoDia(u.tz), restaurante: u.restaurante, pinCozinha: !!u.pinCozinha, solicitacao: sol },
     plano: { id, nome: plano.nome, expirado, expira: u.planoExpira, preco: plano.preco, estatisticas: plano.estatisticas, relatorios: plano.relatorios, pausa: plano.pausa, cozinha: plano.cozinha, historicoDias: plano.historicoDias, ingredientes: plano.ingredientes, funcionarios: plano.funcionarios,
       uso: { pedidos: uso(hoje, plano.pedidosDia), produtos: uso(ativos, plano.produtos), categorias: uso(cats, plano.categorias) } },
@@ -319,14 +332,45 @@ app.get('/fotos/:id', async (req, res) => {
   res.set({ 'Content-Type': p.fotoMime, 'Cache-Control': 'public, max-age=31536000, immutable', 'Cross-Origin-Resource-Policy': 'cross-origin' }).send(Buffer.from(p.foto));
 });
 
+// Identidade do cardápio: descrição, tema, logótipo e capa (planos com `marca`: Pro e Anual).
+app.get('/marca/:id/:tipo', async (req, res) => {
+  const i = await prisma.imagem.findUnique({ where: { userId_tipo: { userId: req.params.id, tipo: req.params.tipo } } });
+  if (!i) return res.sendStatus(404);
+  res.set({ 'Content-Type': i.mime, 'Cache-Control': 'public, max-age=31536000, immutable', 'Cross-Origin-Resource-Policy': 'cross-origin' }).send(Buffer.from(i.dados));
+});
+const podeMarca = async (id) => { const u = await prisma.user.findUnique({ where: { id } }); if (!u) return { u: null, ok: false }; const e = estadoPlano(u); return { u, ok: !!e.plano.marca && !e.expirado }; };
+app.get('/painel/marca', auth, soDono, async (req, res) => { const { u, ok } = await podeMarca(req.user.id); if (!u) return bad(res, 'Sem sessão.', 401); res.json({ id: u.id, marca: u.marca || {}, pode: ok }); });
+app.put('/painel/marca/:tipo', auth, soDono, express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '200kb' }), async (req, res) => {
+  const { u, ok } = await podeMarca(req.user.id), tipo = req.params.tipo;
+  if (!u) return bad(res, 'Sem sessão.', 401);
+  if (!ok) return bad(res, 'A identidade do cardápio está disponível a partir do plano Pro.', 403);
+  const marca = { ...(u.marca || {}) };
+  if (tipo === 'descricao') marca.descricao = String(req.body?.descricao || '').trim().slice(0, 160);
+  else if (tipo === 'tema') marca.tema = ['verde', 'preto', 'madeira', 'claro', 'vermelho', 'amarelo'].includes(req.body?.tema) ? req.body.tema : 'verde';
+  else if (tipo === 'logo' || tipo === 'capa') {
+    const b = req.body, mime = Buffer.isBuffer(b) && b.length > 12 ? tipoImagem(b) : null;
+    if (!mime) return bad(res, 'Imagem inválida. Usa JPG, PNG ou WebP.');
+    const img = { dados: b, mime };
+    await prisma.imagem.upsert({ where: { userId_tipo: { userId: u.id, tipo } }, create: { userId: u.id, tipo, ...img }, update: img });
+    marca[tipo] = Date.now();
+  } else return bad(res, 'Pedido inválido.');
+  await prisma.user.update({ where: { id: u.id }, data: { marca } });
+  res.json({ marca });
+});
+
 // «Já paguei»: o restaurante avisa a doI de que pagou; o admin confere e ativa. Um pedido pendente de cada vez.
+// Devolve o código XXX-XXX que o dono envia por WhatsApp com o comprovativo.
 app.post('/painel/plano/solicitar', auth, soDono, async (req, res) => {
   const b = req.body || {}, plano = String(b.plano), p = PLANOS[plano];
   if (!p || p.visivel === false || !(p.preco > 0)) return bad(res, 'Escolhe um plano pago.');
   if (await prisma.solicitacao.findFirst({ where: { userId: req.user.id, estado: 'pendente' } })) return bad(res, 'Já tens um pedido de ativação pendente. Aguarda a confirmação do suporte.', 409);
-  const meses = Math.min(12, Math.max(1, parseInt(b.meses) || 1));
-  await prisma.solicitacao.create({ data: { userId: req.user.id, plano, meses, referencia: txt(b.referencia, 80) } });
-  res.json({ ok: true });
+  const meses = p.periodo ? 1 : Math.min(12, Math.max(1, parseInt(b.meses) || 1));
+  // Código de identificação XXX-XXX (sem 0/O e 1/I, para ditar sem erros). O admin pesquisa por ele.
+  let codigo;
+  do { codigo = gerarCodigo(); }
+  while (await prisma.solicitacao.findFirst({ where: { referencia: codigo }, select: { id: true } }));
+  await prisma.solicitacao.create({ data: { userId: req.user.id, plano, meses, referencia: codigo } });
+  res.json({ ok: true, codigo });
 });
 
 const NEXT = { recebido: 'preparacao', novo: 'preparacao', preparacao: 'pronto', pronto: 'entregue' };
@@ -336,6 +380,8 @@ app.patch('/painel', auth, async (req, res) => {
   if (b.kind === 'pedido') {
     const p = await prisma.pedido.findFirst({ where: { id: Number(b.id), userId: uid } });
     if (!p) return bad(res, 'Pedido não encontrado.', 404);
+    // b.de = estado que o ecrã mostrava: evita que um toque duplo salte uma etapa.
+    if (b.de !== undefined && b.de !== p.estado) return bad(res, 'O pedido mudou entretanto. Atualiza o ecrã.', 409);
     // b.estado === 'cancelado' rejeita/cancela; caso contrário avança um passo.
     const novo = b.estado === 'cancelado' ? (['entregue', 'cancelado'].includes(p.estado) ? null : 'cancelado') : NEXT[p.estado];
     if (!novo) return bad(res, 'Este pedido já não pode mudar de estado.', 409);
