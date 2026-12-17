@@ -15,7 +15,9 @@ model User {
   restaurante String
   tipo        String
   maxNumeros  Int        @default(30)
-  plano       String     @default("free")   // free | basico | pro | business
+  imagens     Imagem[]
+  marca       Json?      // { descricao, logo, capa } (logo/capa = versão da imagem) — identidade do cardápio (planos Pro ou superiores)
+  plano       String     @default("free")   // free | basico | pro | anual | business
   planoExpira DateTime?                     // só para planos pagos
   tz          String     @default("Africa/Maputo")
   horaAbre    Int?
@@ -103,4 +105,15 @@ model AdminLog {
   detalhe   String   @default("")
   createdAt DateTime @default(now())
   @@index([createdAt])
+}
+
+// Logótipo e capa ficam fora do User para não pesarem nas consultas.
+model Imagem {
+  userId String
+  tipo   String
+  dados  Bytes
+  mime   String
+  user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, tipo])
 }
